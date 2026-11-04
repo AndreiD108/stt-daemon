@@ -144,11 +144,8 @@ async def test_attach_while_pushing_sees_each_frame_once() -> None:
         assert seen == list(range(seen[0], seen[0] + len(seen)))
 
 
-def test_epoch_times_keep_their_spacing_when_the_wall_clock_jumps(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_epoch_times_follow_a_wall_clock_step(monkeypatch: pytest.MonkeyPatch) -> None:
     before = epoch_ms(100.0)
     real_time = time.time
     monkeypatch.setattr(time, "time", lambda: real_time() + 3600)
-    assert epoch_ms(100.0) == before
-    assert epoch_ms(101.5) - before == 1500
+    assert abs(epoch_ms(100.0) - before - 3_600_000) <= 5

@@ -13,13 +13,11 @@ import numpy.typing as npt
 Samples = npt.NDArray[np.float32]
 
 
-_WALL_OFFSET_S = time.time() - time.monotonic()
-
-
 def epoch_ms(mono: float) -> int:
-    """A monotonic time as epoch ms; one offset for the process, so wall clock jumps don't move
-    one event against another."""
-    return round((mono + _WALL_OFFSET_S) * 1000)
+    """A monotonic time as epoch ms, by the wall clock now. Session times count from
+    `started_at`, taken once, so a wall clock jump mid-session doesn't move them; the next
+    session picks up the jump."""
+    return round((mono + time.time() - time.monotonic()) * 1000)
 
 
 @dataclass(frozen=True)

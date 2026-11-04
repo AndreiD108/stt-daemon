@@ -27,8 +27,8 @@ events, send `stop_session`, read `session_ended`. Error codes are in [Error cod
 - Session times (`*_ms`): ms since the session's `started_at`, on the real capture clock. The daemon
   cuts pauses before it sends audio to the backend and reconnects the backend on rollover; it maps
   the backend's times back, so session times include the pauses and run without seams. The daemon
-  counts on a monotonic clock and converts to UTC with one offset taken when it starts, so a
-  wall-clock change can't move words. In a `transcribe` session, session times are positions in
+  counts on a monotonic clock and takes `started_at` from the wall clock once, so a wall-clock
+  change during a session can't move its words; the next session follows the change. In a `transcribe` session, session times are positions in
   the audio sent: `words[0].start_ms` of 61500 is 61.5 s into the file, however fast it arrived.
 - The first client message must be `hello`. Any other message first gets `error {code:
   "protocol"}`, and a line that isn't a valid message gets `bad_request`; either way the daemon
