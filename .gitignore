@@ -9,3 +9,4 @@ dist/
 *.onnx
 !src/stt_daemon/audio/silero_vad.onnx
 models/
+tmp/
