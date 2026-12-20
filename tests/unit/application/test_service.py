@@ -32,7 +32,19 @@ def test_unit_runs_the_installed_script_and_restarts_it() -> None:
 
 def test_limits_drop_in_leaves_exec_start_to_the_users_own_drop_ins() -> None:
     assert "ExecStart" not in LIMITS
-    assert "MemoryMax=2G" in LIMITS.splitlines()
+
+
+def test_reinstall_removes_old_memory_limits_but_keeps_log_limits(tmp_path: Path) -> None:
+    systemd = Systemd(Recorder(), unit_dir=tmp_path)
+    systemd.limits_file.parent.mkdir()
+    systemd.limits_file.write_text("[Service]\nMemoryHigh=1G\nMemoryMax=2G\n")
+    systemd.install(Path("/bin/stt-daemon"))
+    limits = systemd.limits_file.read_text()
+    assert "LogRateLimitIntervalSec=30s" in limits
+    assert "LogRateLimitBurst=200" in limits
+    for text in (systemd.unit_file.read_text(), limits):
+        assert "MemoryHigh=" not in text
+        assert "MemoryMax=" not in text
 
 
 @pytest.mark.parametrize(

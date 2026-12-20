@@ -16,8 +16,6 @@ LIMITS = """\
 [Service]
 LogRateLimitIntervalSec=30s
 LogRateLimitBurst=200
-MemoryHigh=1G
-MemoryMax=2G
 """
 
 
