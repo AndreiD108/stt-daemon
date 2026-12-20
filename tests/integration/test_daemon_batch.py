@@ -2,7 +2,9 @@
 
 import asyncio
 import base64
+import io
 import threading
+import wave
 from collections.abc import Iterator
 
 import pytest
@@ -72,6 +74,35 @@ async def test_transcribe_uploads_the_file_and_names_speakers(
     assert (first["words"][0]["start_ms"], second["words"][0]["start_ms"]) == (1000, 5740)
     assert client.of_type("progress") == []
     assert client.of_type("partial") == []
+
+
+@pytest.mark.parametrize(("rate", "channels"), [(16000, 1), (44100, 2)])
+async def test_pcm_upload_format_and_retry(
+    daemon: Harness, batch: FakeBatch, rate: int, channels: int
+) -> None:
+    batch.reply(500, {"detail": "try again"})
+    batch.reply(200, DIARIZED)
+    await start(daemon, batch)
+    client, _ = await daemon.connect()
+    await client.request("transcribe", {"pcm": {"rate": rate, "channels": channels}})
+    pcm = bytes(range(256)) * 1024
+    send_file(client, pcm)
+    ended = await client.request("stop_session", timeout=15)
+    assert ended["data"]["reason"] == "stopped"
+    first, second = batch.uploads
+    assert first.file == second.file
+    if rate == 16000:
+        assert first.value("file_format") == "pcm_s16le_16"
+        assert first.file == pcm
+    else:
+        assert first.value("file_format") is None
+        with wave.open(io.BytesIO(first.file)) as wav:
+            assert (wav.getframerate(), wav.getnchannels(), wav.getsampwidth()) == (
+                rate,
+                channels,
+                2,
+            )
+            assert wav.readframes(wav.getnframes()) == pcm
 
 
 async def test_start_session_on_the_batch_backend_is_refused(

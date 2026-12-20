@@ -240,7 +240,12 @@ channels. So:
   daemon gives up after 10 minutes with no answer, with `network`).
 - `add_marker` needs `at`, since the audio's length is known only from the answer.
 - `duration_ms` in `session_ended` is the end of the last word, not the file's length.
-- The input may be at most 256 MiB; more ends the session with a fatal `invalid_request`.
+- The daemon writes the input to a private temporary file in its data directory and removes it
+  when the session ends. It needs space there for the whole file. A storage failure ends the
+  session with `internal`.
+- ElevenLabs requires a file smaller than 5,000,000,000 bytes. Raw PCM other than 16 kHz mono
+  must also fit a WAV file (at most 4,294,967,259 input bytes). Larger inputs end the session
+  with a fatal `invalid_request`.
 - A failed upload is tried once more after 2 s on a `network` or `backend_error`; any other
   failure, or a second one, ends the session with a fatal `session_error`.
 

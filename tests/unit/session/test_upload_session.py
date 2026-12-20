@@ -1,5 +1,8 @@
 import asyncio
+import io
 import socket
+import threading
+from collections.abc import Buffer
 from typing import Self
 
 import pytest
@@ -35,6 +38,7 @@ TWO_SPEAKERS = [
 
 class FileFake(FileBackend):
     name = "files"
+    max_file_bytes = 4_999_999_999
     capabilities = Capabilities(
         languages=("auto",),
         word_timestamps=True,
@@ -50,6 +54,7 @@ class FileFake(FileBackend):
         self.failure: OpenFailed | None = None
         self.gate: asyncio.Event | None = None
         self.calls: list[tuple[FileAudio, OpenOptions]] = []
+        self.input = b""
 
     @classmethod
     def create(cls, config: Config, credentials: Credentials) -> Self:
@@ -57,6 +62,7 @@ class FileFake(FileBackend):
 
     async def transcribe_file(self, audio: FileAudio, options: OpenOptions) -> list[Committed]:
         self.calls.append((audio, options))
+        self.input = audio.file.read()
         if self.gate is not None:
             await self.gate.wait()
         if self.failure is not None:
@@ -80,12 +86,14 @@ def segments(events: list[SessionEvent]) -> list[Segment]:
 
 async def test_stop_uploads_the_bytes_as_sent_and_emits_a_segment_per_speaker() -> None:
     backend = FileFake()
-    session, events = await started(backend, pcm=(44100, 2))
+    session, events = await started(backend)
     await session.write(b"abc")
     await session.write(b"def")
     ended = await session.stop()
     [(audio, options)] = backend.calls
-    assert audio == FileAudio(b"abcdef", (44100, 2))
+    assert backend.input == b"abcdef"
+    assert audio.file.closed
+    assert not audio.pcm_16k
     assert options.diarize
     first, second = segments(events)
     assert (first.text, first.speaker, first.start_ms, first.end_ms) == ("Hi there.", "a", 0, 1200)
@@ -134,6 +142,7 @@ async def test_backend_failure_ends_with_its_code() -> None:
     await session.write(b"x")
     ended = await session.stop()
     assert ended.reason == "error"
+    assert backend.calls[0][0].file.closed
     assert SessionError("quota", "ElevenLabs HTTP 402: Out of credits", True) in events
 
 
@@ -160,10 +169,80 @@ async def test_cancel_during_the_upload_drops_the_answer() -> None:
     ended = await session.cancel()
     assert ended.reason == "cancelled"
     assert await stopping == ended
+    assert backend.calls[0][0].file.closed
     assert segments(events) == []
     backend.gate.set()
     await asyncio.sleep(0)
     assert segments(events) == []
+
+
+async def test_cancel_waits_for_a_blocked_rewind(monkeypatch: pytest.MonkeyPatch) -> None:
+    loop = asyncio.get_running_loop()
+    rewinding = asyncio.Event()
+    resume = threading.Event()
+    closed_on: list[int] = []
+
+    class SlowFile(io.BytesIO):
+        def seek(self, pos: int, whence: int = 0, /) -> int:
+            loop.call_soon_threadsafe(rewinding.set)
+            assert resume.wait(3)
+            return super().seek(pos, whence)
+
+        def close(self) -> None:
+            closed_on.append(threading.get_ident())
+            super().close()
+
+    file = SlowFile()
+    monkeypatch.setattr(upload, "_spool", lambda: file)
+    backend = FileFake()
+    session, _ = await started(backend)
+    await session.write(b"chunk")
+    stopping = asyncio.create_task(session.stop())
+    try:
+        async with asyncio.timeout(1):
+            await rewinding.wait()
+        cancelling = asyncio.create_task(session.cancel("client_gone"))
+        done, _ = await asyncio.wait([cancelling], timeout=0.05)
+        assert not done
+        assert not file.closed
+    finally:
+        resume.set()
+    assert (await cancelling).reason == "client_gone"
+    assert (await stopping).reason == "client_gone"
+    assert file.closed
+    assert threading.get_ident() not in closed_on
+    assert not backend.calls
+
+
+async def test_shutdown_waits_for_a_cancelled_commands_disk_write(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    loop = asyncio.get_running_loop()
+    writing = asyncio.Event()
+    resume = threading.Event()
+
+    class SlowFile(io.BytesIO):
+        def write(self, data: Buffer, /) -> int:
+            loop.call_soon_threadsafe(writing.set)
+            assert resume.wait(3)
+            return super().write(data)
+
+    file = SlowFile()
+    monkeypatch.setattr(upload, "_spool", lambda: file)
+    session, _ = await started(FileFake())
+    command = asyncio.create_task(session.write(b"chunk"))
+    try:
+        async with asyncio.timeout(1):
+            await writing.wait()
+        command.cancel()
+        done, _ = await asyncio.wait([command], timeout=0.05)
+        assert not done
+    finally:
+        resume.set()
+    with pytest.raises(asyncio.CancelledError):
+        await command
+    assert (await session.cancel()).reason == "cancelled"
+    assert file.closed
 
 
 async def test_cancel_before_stop_never_uploads() -> None:
@@ -174,9 +253,9 @@ async def test_cancel_before_stop_never_uploads() -> None:
     assert backend.calls == []
 
 
-async def test_input_over_the_limit_ends_the_session(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(upload, "INPUT_LIMIT", 4)
+async def test_input_over_the_limit_ends_the_session() -> None:
     backend = FileFake()
+    backend.max_file_bytes = 4
     session, events = await started(backend)
     await session.write(b"abc")
     await session.write(b"de")
@@ -184,6 +263,28 @@ async def test_input_over_the_limit_ends_the_session(monkeypatch: pytest.MonkeyP
     assert ended.reason == "error"
     assert any(isinstance(e, SessionError) and e.code == "invalid_request" for e in events)
     assert backend.calls == []
+
+
+async def test_spool_failure_ends_only_this_session(monkeypatch: pytest.MonkeyPatch) -> None:
+    def no_space() -> None:
+        raise OSError("no space")
+
+    monkeypatch.setattr(upload, "_spool", no_space)
+    backend = FileFake()
+    session, events = await started(backend)
+    await session.write(b"chunk")
+    assert (await session.wait_ended()).reason == "error"
+    assert any(isinstance(e, SessionError) and e.code == "internal" for e in events)
+    assert backend.calls == []
+
+
+async def test_wav_limit_accounts_for_header(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(upload, "WAV_MAX_BYTES", 48)
+    session, _ = await started(FileFake(), pcm=(44100, 2))
+    await session.write(b"1234")
+    assert session.state == "running"
+    await session.write(b"5")
+    assert (await session.wait_ended()).reason == "error"
 
 
 async def test_never_suspends() -> None:

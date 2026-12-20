@@ -2,7 +2,7 @@ import asyncio
 import io
 import json
 import logging
-import wave
+import threading
 from collections.abc import Iterator
 
 import pytest
@@ -40,7 +40,7 @@ async def test_request_carries_the_key_the_options_and_the_bytes_as_sent(fake: F
     config.backends.elevenlabs.keyterms = ["Talkey"]
     backend = backend_for(fake, config)
     options = OpenOptions(language="de", keyterms=("Scribbly",), diarize=True, num_speakers=3)
-    await backend.transcribe_file(FileAudio(MP3ISH, None), options)
+    await backend.transcribe_file(FileAudio(io.BytesIO(MP3ISH)), options)
     [upload] = fake.uploads
     assert upload.headers["xi-api-key"] == TEST_KEY
     assert upload.value("model_id") == "scribe_v2"
@@ -56,7 +56,9 @@ async def test_request_carries_the_key_the_options_and_the_bytes_as_sent(fake: F
 
 
 async def test_auto_language_and_no_diarize_leave_those_fields_out(fake: FakeBatch) -> None:
-    await backend_for(fake).transcribe_file(FileAudio(MP3ISH, None), OpenOptions(language="auto"))
+    await backend_for(fake).transcribe_file(
+        FileAudio(io.BytesIO(MP3ISH)), OpenOptions(language="auto")
+    )
     [upload] = fake.uploads
     assert upload.value("language_code") is None
     assert upload.value("diarize") == "false"
@@ -66,26 +68,18 @@ async def test_auto_language_and_no_diarize_leave_those_fields_out(fake: FakeBat
 
 async def test_keyterms_elevenlabs_refuses_are_dropped(fake: FakeBatch) -> None:
     terms = ("ok term", "x" * 50, "one two three four five six", "a<b")
-    await backend_for(fake).transcribe_file(FileAudio(MP3ISH, None), OpenOptions(keyterms=terms))
+    await backend_for(fake).transcribe_file(
+        FileAudio(io.BytesIO(MP3ISH)), OpenOptions(keyterms=terms)
+    )
     assert fake.uploads[0].values("keyterms") == ["ok term"]
 
 
 async def test_16k_mono_pcm_goes_as_is_with_its_format(fake: FakeBatch) -> None:
     pcm = bytes(range(256)) * 4
-    await backend_for(fake).transcribe_file(FileAudio(pcm, (16000, 1)), OpenOptions())
+    await backend_for(fake).transcribe_file(FileAudio(io.BytesIO(pcm), pcm_16k=True), OpenOptions())
     [upload] = fake.uploads
     assert upload.value("file_format") == "pcm_s16le_16"
     assert upload.file == pcm
-
-
-async def test_other_pcm_goes_inside_a_wav_header(fake: FakeBatch) -> None:
-    pcm = bytes(range(256)) * 4
-    await backend_for(fake).transcribe_file(FileAudio(pcm, (44100, 2)), OpenOptions())
-    [upload] = fake.uploads
-    assert upload.value("file_format") is None
-    with wave.open(io.BytesIO(upload.file)) as wav:
-        assert (wav.getframerate(), wav.getnchannels(), wav.getsampwidth()) == (44100, 2, 2)
-        assert wav.readframes(wav.getnframes()) == pcm
 
 
 def test_words_keep_word_entries_only_and_text_comes_from_the_answer() -> None:
@@ -201,7 +195,7 @@ async def test_http_errors_map_to_codes_with_the_providers_text(
     caplog.set_level(logging.DEBUG)
     fake.default = (status, json.dumps({"detail": detail}).encode())
     with pytest.raises(OpenFailed) as caught:
-        await backend_for(fake).transcribe_file(FileAudio(MP3ISH, None), OpenOptions())
+        await backend_for(fake).transcribe_file(FileAudio(io.BytesIO(MP3ISH)), OpenOptions())
     assert caught.value.code == code
     assert caught.value.message == f"ElevenLabs HTTP {status}: {text}"
     assert TEST_KEY not in caught.value.message
@@ -212,7 +206,7 @@ async def test_http_errors_map_to_codes_with_the_providers_text(
 async def test_the_key_is_cut_out_of_an_echoing_error(fake: FakeBatch) -> None:
     fake.reply(401, {"detail": {"message": f"key {TEST_KEY} is not valid"}})
     with pytest.raises(OpenFailed) as caught:
-        await backend_for(fake).transcribe_file(FileAudio(MP3ISH, None), OpenOptions())
+        await backend_for(fake).transcribe_file(FileAudio(io.BytesIO(MP3ISH)), OpenOptions())
     assert TEST_KEY not in caught.value.message
     assert "[key]" in caught.value.message
 
@@ -220,23 +214,38 @@ async def test_the_key_is_cut_out_of_an_echoing_error(fake: FakeBatch) -> None:
 async def test_a_non_json_error_body_is_forwarded_as_text(fake: FakeBatch) -> None:
     fake.reply(400, "<html>\n  Bad   gateway  </html>")
     with pytest.raises(OpenFailed) as caught:
-        await backend_for(fake).transcribe_file(FileAudio(MP3ISH, None), OpenOptions())
+        await backend_for(fake).transcribe_file(FileAudio(io.BytesIO(MP3ISH)), OpenOptions())
     assert caught.value.message == "ElevenLabs HTTP 400: <html> Bad gateway </html>"
+
+
+async def test_file_reads_are_bounded_and_off_the_event_loop(fake: FakeBatch) -> None:
+    loop_thread = threading.get_ident()
+
+    class CheckedFile(io.BytesIO):
+        def read(self, size: int | None = -1, /) -> bytes:
+            assert threading.get_ident() != loop_thread
+            assert size is not None
+            assert 0 < size < len(data)
+            return super().read(size)
+
+    data = bytes(range(256)) * 4096
+    await backend_for(fake).transcribe_file(FileAudio(CheckedFile(data)), OpenOptions())
+    assert fake.uploads[0].file == data
 
 
 async def test_one_retry_after_a_server_error(fake: FakeBatch) -> None:
     fake.reply(500, {"detail": "boom"})
     fake.reply(200, answer("second try", []))
-    [one] = await backend_for(fake).transcribe_file(FileAudio(MP3ISH, None), OpenOptions())
+    [one] = await backend_for(fake).transcribe_file(FileAudio(io.BytesIO(MP3ISH)), OpenOptions())
     assert one.text == "second try"
-    assert len(fake.uploads) == 2
+    assert [upload.file for upload in fake.uploads] == [MP3ISH, MP3ISH]
 
 
 async def test_client_errors_are_not_retried(fake: FakeBatch) -> None:
     fake.reply(400, {"detail": "bad"})
     fake.reply(200, answer("never", []))
     with pytest.raises(OpenFailed):
-        await backend_for(fake).transcribe_file(FileAudio(MP3ISH, None), OpenOptions())
+        await backend_for(fake).transcribe_file(FileAudio(io.BytesIO(MP3ISH)), OpenOptions())
     assert len(fake.uploads) == 1
 
 
@@ -245,17 +254,15 @@ async def test_network_errors_fail_as_network(fake: FakeBatch) -> None:
     backend = backend_for(fake, config)
     config.backends.elevenlabs_batch.endpoint = "http://127.0.0.1:9/v1/speech-to-text"
     with pytest.raises(OpenFailed) as caught:
-        await backend.transcribe_file(FileAudio(MP3ISH, None), OpenOptions())
+        await backend.transcribe_file(FileAudio(io.BytesIO(MP3ISH)), OpenOptions())
     assert caught.value.code == "network"
     assert TEST_KEY not in caught.value.message
 
 
 async def test_cancel_aborts_the_request(fake: FakeBatch) -> None:
-    import threading
-
     fake.hold = threading.Event()
     task = asyncio.create_task(
-        backend_for(fake).transcribe_file(FileAudio(MP3ISH, None), OpenOptions())
+        backend_for(fake).transcribe_file(FileAudio(io.BytesIO(MP3ISH)), OpenOptions())
     )
     async with asyncio.timeout(5):
         while not fake.uploads:

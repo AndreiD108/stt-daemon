@@ -80,9 +80,8 @@ async def test_an_upload_gives_words_at_the_speech_edges() -> None:
     backend = ElevenLabsBatchBackend(
         config.backends.elevenlabs_batch, config.backends.elevenlabs, _key()
     )
-    answers = await backend.transcribe_file(
-        FileAudio(FIXTURE.read_bytes(), None), OpenOptions(diarize=True)
-    )
+    with FIXTURE.open("rb") as file:
+        answers = await backend.transcribe_file(FileAudio(file), OpenOptions(diarize=True))
     words = [w for a in answers for w in a.words or ()]
     assert words, answers
     assert abs(words[0].start_s - PHRASE_STARTS[0]) < 0.15

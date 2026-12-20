@@ -6,13 +6,16 @@ It answers the slot and the server like a `Session`, but has no capture, VAD or 
 
 import asyncio
 import logging
+import struct
+import tempfile
 import time
 import uuid
 from collections.abc import Awaitable, Callable, Coroutine
-from typing import Any, Literal
+from typing import IO, Any, Literal
 
 from ..audio.frames import Attachment, epoch_ms
-from ..backends.base import SAMPLE_RATE, FileAudio, FileBackend, OpenFailed
+from ..backends.base import SAMPLE_RATE, FileAudio, FileBackend, OpenFailed, file_io
+from ..config import data_dir
 from .events import (
     EndReason,
     PreemptedBy,
@@ -29,8 +32,26 @@ from .timeline import Timeline
 
 log = logging.getLogger(__name__)
 
-INPUT_LIMIT = 256 * 1024 * 1024
-"""Bytes one session keeps; they stay in memory until the upload ends."""
+WAV_HEADER_BYTES = 44
+# The RIFF size field counts everything except the first eight bytes.
+WAV_MAX_BYTES = (1 << 32) - 1 + 8
+
+
+def _spool() -> IO[bytes]:
+    # The system temp directory can be a RAM disk.
+    directory = data_dir()
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    return tempfile.TemporaryFile(dir=directory)
+
+
+def wav_header(data_bytes: int, rate: int, channels: int) -> bytes:
+    """A 44-byte RIFF header for s16le PCM."""
+    block = 2 * channels
+    return (
+        struct.pack("<4sI4s", b"RIFF", 36 + data_bytes, b"WAVE")
+        + struct.pack("<4sIHHIIHH", b"fmt ", 16, 1, channels, rate, rate * block, block, 16)
+        + struct.pack("<4sI", b"data", data_bytes)
+    )
 
 
 class UploadSession:
@@ -52,11 +73,16 @@ class UploadSession:
         self.make_room: Callable[[], Coroutine[Any, Any, bool]] | None = None
         self._backend = backend
         self._options = options
-        self._pcm = pcm
+        self._pcm_16k = pcm == (16000, 1)
+        self._wav = None if self._pcm_16k else pcm
+        self._limit = backend.max_file_bytes
+        if self._wav is not None:
+            self._limit = min(self._limit, WAV_MAX_BYTES) - WAV_HEADER_BYTES
         self._emit = emit
         self._drain = drain
         self._state: State = "new"
-        self._chunks: list[bytes] = []
+        self._file: IO[bytes] | None = None
+        self._writing = asyncio.Lock()
         self._size = 0
         self._segments = Segments(
             auto_language=options.open.language == "auto",
@@ -103,17 +129,28 @@ class UploadSession:
         return self.started
 
     async def write(self, data: bytes) -> None:
-        if self._state != "running":
-            return
-        if self._size + len(data) > INPUT_LIMIT:
-            self._fail(
-                "invalid_request",
-                f"the input is over {INPUT_LIMIT // (1024 * 1024)} MiB, the most "
-                f"{self._backend.name} keeps; send compressed audio, or use another backend",
-            )
-            return
-        self._chunks.append(data)
-        self._size += len(data)
+        async with self._writing:
+            if self._state != "running":
+                return
+            if self._size + len(data) > self._limit:
+                self._fail(
+                    "invalid_request",
+                    f"{self._backend.name} accepts at most {self._limit} bytes in this format",
+                )
+                return
+            try:
+                await file_io(lambda: self._append(data))
+            except OSError as exc:
+                self._fail("internal", f"could not store the upload: {exc}")
+                return
+            self._size += len(data)
+
+    def _append(self, data: bytes) -> None:
+        if self._file is None:
+            self._file = _spool()
+            if self._wav is not None:
+                self._file.seek(WAV_HEADER_BYTES)
+        self._file.write(data)
 
     def add_marker(
         self, marker: str, at: int | None = None, *, arrived: float | None = None
@@ -152,13 +189,16 @@ class UploadSession:
     ) -> SessionEnded:
         """Drop the input; an upload in flight is cut off and its answer never comes."""
         if self._state == "running":
-            self._state = "ending"
-            self._drop()
-            self._finish(reason)
+            # Disconnect can arrive while the command worker is writing to disk.
+            async with self._writing:
+                if self._state == "running":
+                    self._state = "ending"
+                    self._segments.markers.clear()
+                    self._finish(reason)
         elif self._state == "stopping" and not self._finishing:
             assert self._ending_task is not None
             self._state = "ending"
-            self._drop()
+            self._segments.markers.clear()
             self._ending_task.cancel()
             await asyncio.wait([self._ending_task])
             if not self._finishing:
@@ -179,15 +219,18 @@ class UploadSession:
     def give_up(self, code: str, message: str) -> None:
         self._fail(code, message)
 
-    def _drop(self) -> None:
-        self._chunks.clear()
-        self._segments.markers.clear()
-
     def _fail(self, code: str, message: str) -> None:
         if self._state == "running":
             self._state = "ending"
-            self._chunks.clear()
             self._finish("error", SessionError(code, message, fatal=True))
+
+    def _prepare(self) -> FileAudio:
+        assert self._file is not None
+        self._file.seek(0)
+        if self._wav is not None:
+            self._file.write(wav_header(self._size, *self._wav))
+            self._file.seek(0)
+        return FileAudio(self._file, self._pcm_16k)
 
     async def _upload(self, reason: Literal["stopped", "evicted"]) -> None:
         if not self._size:
@@ -195,12 +238,9 @@ class UploadSession:
                 "error", SessionError("invalid_request", "no audio came before stop", True)
             )
             return
-        data = b"".join(self._chunks)
-        self._chunks.clear()
         try:
-            answers = await self._backend.transcribe_file(
-                FileAudio(data, self._pcm), self._options.open
-            )
+            audio = await file_io(self._prepare)
+            answers = await self._backend.transcribe_file(audio, self._options.open)
         except OpenFailed as exc:
             self._finish("error", SessionError(exc.code, exc.message, fatal=True))
             return
@@ -223,6 +263,15 @@ class UploadSession:
 
     def _finish(self, reason: EndReason, error: SessionError | None = None) -> None:
         self._finishing = True
+        self._state = "ending"
+        self._ending_task = asyncio.create_task(self._close_and_end(reason, error))
+
+    async def _close_and_end(self, reason: EndReason, error: SessionError | None) -> None:
+        if self._file is not None:
+            try:
+                await asyncio.to_thread(self._file.close)
+            except OSError:
+                log.exception("session %s: closing upload file failed", self.session_id)
         if (segment := self._segments.leftover(self.audio_end)) is not None:
             self._emit(segment)
         if error is not None:

@@ -18,10 +18,11 @@ A connection always ends with one `Closed`; when it ends for any reason other th
 
 from __future__ import annotations
 
+import asyncio
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
-from typing import ClassVar, Self
+from typing import IO, ClassVar, Self
 
 from ..audio.frames import Samples
 from ..config import DEFAULT_MAX_SESSIONS, Config
@@ -231,12 +232,22 @@ class Backend(ABC):
         """Raises OpenFailed. Events for the connection go to `sink`, tagged with its id."""
 
 
+async def file_io[T](operation: Callable[[], T]) -> T:
+    """A cancelled upload must not close the file under a worker still using it."""
+    work = asyncio.get_running_loop().run_in_executor(None, operation)
+    try:
+        return await asyncio.shield(work)
+    except asyncio.CancelledError:
+        await asyncio.gather(work, return_exceptions=True)
+        raise
+
+
 @dataclass(frozen=True)
 class FileAudio:
-    data: bytes
-    """The bytes as the client sent them: a container file, or headerless s16le."""
-    pcm: tuple[int, int] | None
-    """(rate, channels) when `data` is headerless s16le."""
+    file: IO[bytes]
+    """Seekable upload, owned by the session and open through the last attempt."""
+    pcm_16k: bool = False
+    """Headerless mono s16le at 16 kHz; otherwise the file has its own container."""
 
 
 class FileBackend(Backend):
@@ -246,6 +257,7 @@ class FileBackend(Backend):
     the last one covers the end of the audio.
     """
 
+    max_file_bytes: int
     default_for: ClassVar[str | None] = None
     """A `transcribe` with no backend uses this one when that backend is the default."""
 

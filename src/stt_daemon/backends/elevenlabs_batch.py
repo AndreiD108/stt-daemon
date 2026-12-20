@@ -10,8 +10,8 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import struct
-from typing import Any, Self, cast
+from collections.abc import AsyncIterator
+from typing import IO, Any, Self, cast
 
 import httpx
 
@@ -27,6 +27,7 @@ from .base import (
     OpenFailed,
     OpenOptions,
     Word,
+    file_io,
     merge_keyterms,
 )
 from .elevenlabs_wire import ISO3_TO_LANGUAGE, LANGUAGES, http_failure
@@ -55,10 +56,23 @@ CAPABILITIES = Capabilities(
 )
 
 
+class _UploadStream(httpx.AsyncByteStream):
+    """HTTPX's async multipart iterator still reads files on the calling thread."""
+
+    def __init__(self, body: httpx.SyncByteStream) -> None:
+        self._body = body
+
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        chunks = iter(self._body)
+        while (chunk := await file_io(lambda: next(chunks, None))) is not None:
+            yield chunk
+
+
 class ElevenLabsBatchBackend(FileBackend):
     name = "elevenlabs-batch"
     capabilities = CAPABILITIES
     default_for = "elevenlabs"
+    max_file_bytes = 5_000_000_000 - 1  # The API requires a file smaller than 5 GB.
 
     def __init__(
         self, config: ElevenLabsBatchConfig, shared: ElevenLabsConfig, api_key: str
@@ -89,9 +103,9 @@ class ElevenLabsBatchBackend(FileBackend):
 
     async def transcribe_file(self, audio: FileAudio, options: OpenOptions) -> list[Committed]:
         fields = self._fields(options)
-        content, file_format = _file_body(audio)
-        if file_format is not None:
-            fields.append(("file_format", file_format))
+        content = audio.file
+        if audio.pcm_16k:
+            fields.append(("file_format", "pcm_s16le_16"))
         async with httpx.AsyncClient(timeout=_TIMEOUT) as client:
             try:
                 return await self._post(client, fields, content)
@@ -103,15 +117,23 @@ class ElevenLabsBatchBackend(FileBackend):
             return await self._post(client, fields, content)
 
     async def _post(
-        self, client: httpx.AsyncClient, fields: list[tuple[str, str]], content: bytes
+        self, client: httpx.AsyncClient, fields: list[tuple[str, str]], content: IO[bytes]
     ) -> list[Committed]:
-        try:
-            response = await client.post(
+        def build() -> httpx.Request:
+            content.seek(0)
+            return client.build_request(
+                "POST",
                 self._config.endpoint,
                 headers={"xi-api-key": self._api_key},
                 data=_multi(fields),
                 files={"file": ("audio", content, "application/octet-stream")},
             )
+
+        request = await file_io(build)
+        assert isinstance(request.stream, httpx.SyncByteStream)
+        request.stream = _UploadStream(request.stream)
+        try:
+            response = await client.send(request)
         except httpx.TimeoutException as exc:
             raise OpenFailed(
                 "network", f"ElevenLabs upload timed out ({type(exc).__name__})", retryable=True
@@ -180,25 +202,6 @@ def _multi(fields: list[tuple[str, str]]) -> dict[str, str | list[str]]:
         else:
             out[name] = value
     return out
-
-
-def _file_body(audio: FileAudio) -> tuple[bytes, str | None]:
-    if audio.pcm is None:
-        return audio.data, None
-    rate, channels = audio.pcm
-    if (rate, channels) == (16000, 1):
-        return audio.data, "pcm_s16le_16"
-    return wav_header(len(audio.data), rate, channels) + audio.data, None
-
-
-def wav_header(data_bytes: int, rate: int, channels: int) -> bytes:
-    """A 44-byte RIFF header for s16le PCM."""
-    block = 2 * channels
-    return (
-        struct.pack("<4sI4s", b"RIFF", 36 + data_bytes, b"WAVE")
-        + struct.pack("<4sIHHIIHH", b"fmt ", 16, 1, channels, rate, rate * block, block, 16)
-        + struct.pack("<4sI", b"data", data_bytes)
-    )
 
 
 def committed_runs(data: dict[str, Any]) -> list[Committed]:
