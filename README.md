@@ -47,8 +47,8 @@ what you dictate.
 Apps connect over a Unix socket and ask for a session. One dictation runs at a
 time; file and meeting transcriptions run next to it. Backends:
 
-- **ElevenLabs Scribe v2 Realtime**, in the cloud. Needs an API key.
-- **ElevenLabs Scribe v2**, for files: one upload, same key. Tells speakers apart.
+- **ElevenLabs Scribe v3 Live**, in the cloud. Needs an API key.
+- **ElevenLabs Scribe v3**, for files: one upload, same key. Tells speakers apart.
 - **Parakeet TDT 0.6B v3**, local. Runs on the CPU, and keeps most background
   voices out of what you dictate.
 - **Your own**, as a plugin you [write yourself](#write-your-own-backend).

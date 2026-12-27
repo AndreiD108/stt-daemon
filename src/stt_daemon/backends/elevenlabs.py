@@ -1,4 +1,4 @@
-"""ElevenLabs Scribe v2 Realtime over its WebSocket API, with manual commits.
+"""ElevenLabs Scribe v3 Live over its WebSocket API, with manual commits.
 
 Wire rules this code depends on (checked against the live API):
 - Audio waits for `session_started`; every `input_audio_chunk` carries `sample_rate`.

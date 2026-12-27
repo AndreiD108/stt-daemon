@@ -44,7 +44,7 @@ src/                      package source
     backends/             transcription backends behind one interface; BACKENDS registry in __init__
       __init__.py         BACKENDS: name → built-in backend class
       base.py             the contract: Backend, Connection, FileBackend (whole files), events, Capabilities; keyterm merge, previous_text trim
-      elevenlabs.py       Scribe v2 Realtime: retrying open, padded short commits, in-order acks, pad-free word times
+      elevenlabs.py       Scribe v3 Live: retrying open, padded short commits, in-order acks, pad-free word times
       elevenlabs_wire.py  EL language codes (639-3 → 639-1), error message → code, HTTP status → code with EL text
       elevenlabs_batch.py  file upload API: transcribe only, bytes as sent, one retry, 20–30 s speaker runs → commits
       fake.py             FakeBackend for tests: scripted replies, partials, delays, failures, warnings, time limit, text only

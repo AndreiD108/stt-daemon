@@ -71,7 +71,7 @@ class ServerConfig:
 
 @dataclass
 class ElevenLabsConfig:
-    model_id: str = "scribe_v2_realtime"
+    model_id: str = "scribe_v3_live"
     endpoint: str = "wss://api.elevenlabs.io/v1/speech-to-text/realtime"
     language: str = "auto"
     keyterms: list[str] = field(default_factory=list[str])
@@ -82,7 +82,7 @@ class ElevenLabsConfig:
 class ElevenLabsBatchConfig:
     """`language` and `keyterms` come from `[backends.elevenlabs]`."""
 
-    model_id: str = "scribe_v2"
+    model_id: str = "scribe_v3"
     endpoint: str = "https://api.elevenlabs.io/v1/speech-to-text"
     max_sessions: int = DEFAULT_MAX_SESSIONS
 
