@@ -164,6 +164,7 @@ class ElevenLabsBackend(Backend):
             ("model_id", self._config.model_id),
             ("audio_format", f"pcm_{SAMPLE_RATE}"),
             ("commit_strategy", "manual"),
+            ("no_verbatim", "true"),
             ("include_timestamps", "true"),
             ("include_language_detection", "true" if language == "auto" else "false"),
         ]

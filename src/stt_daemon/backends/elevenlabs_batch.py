@@ -163,6 +163,7 @@ class ElevenLabsBatchBackend(FileBackend):
             ("model_id", self._config.model_id),
             ("timestamps_granularity", "word"),
             ("tag_audio_events", "false"),
+            ("no_verbatim", "true"),
             ("diarize", "true" if options.diarize else "false"),
         ]
         if options.diarize and options.num_speakers is not None:

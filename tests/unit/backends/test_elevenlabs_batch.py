@@ -46,6 +46,7 @@ async def test_request_carries_the_key_the_options_and_the_bytes_as_sent(fake: F
     assert upload.value("model_id") == "scribe_v3"
     assert upload.value("timestamps_granularity") == "word"
     assert upload.value("tag_audio_events") == "false"
+    assert upload.value("no_verbatim") == "true"
     assert upload.value("diarize") == "true"
     assert upload.value("num_speakers") == "3"
     assert upload.value("language_code") == "de"

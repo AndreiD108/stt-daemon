@@ -48,6 +48,7 @@ async def test_auto_language_asks_for_detection_and_timestamps(
 ) -> None:
     await _open(el_backend, OpenOptions(keyterms=("Talkey", "scribbly")))
     query = _query(fake_el)
+    assert query["no_verbatim"] == ["true"]
     assert query["include_timestamps"] == ["true"]
     assert query["include_language_detection"] == ["true"]
     assert query["commit_strategy"] == ["manual"]
@@ -55,6 +56,13 @@ async def test_auto_language_asks_for_detection_and_timestamps(
     assert "language_code" not in query
     assert query["keyterms"] == ["Scribbly", "Talkey"]
     assert fake_el.requests[-1].headers["xi-api-key"] == TEST_KEY
+
+
+async def test_dictation_requests_non_verbatim_transcripts(
+    fake_el: FakeElevenLabs, el_backend: ElevenLabsBackend
+) -> None:
+    await _open(el_backend, OpenOptions(language="en", dictation=True, mic=True, partials=True))
+    assert _query(fake_el)["no_verbatim"] == ["true"]
 
 
 async def test_fixed_language_is_sent_and_unknown_one_fails_before_connecting(
