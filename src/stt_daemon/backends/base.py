@@ -47,6 +47,14 @@ class Partial:
 
 
 @dataclass(frozen=True)
+class TurnProbability:
+    """How likely the speaker is done, judged on the uncommitted audio the backend has so far."""
+
+    connection_id: int
+    value: float
+
+
+@dataclass(frozen=True)
 class Committed:
     connection_id: int
     commit_id: int | None
@@ -76,7 +84,7 @@ class Closed:
     connection_id: int
 
 
-type BackendEvent = Partial | Committed | Failed | Closed
+type BackendEvent = Partial | TurnProbability | Committed | Failed | Closed
 type EventSink = Callable[[BackendEvent], None]
 
 
@@ -114,6 +122,13 @@ PAUSE_STEPS: PauseSteps = ((0, 3.5), (8, 1.0), (14, 0.8), (19, 0.6), (23, 0.3), 
 """Long pauses early so a chunk keeps its sentence when the speaker stops to think, shorter ones
 as the chunk grows toward the cap."""
 
+TURN_FINISHED = 0.7
+TURN_UNFINISHED = 0.3
+"""Scribe v3 Live 0.4-0.8 s into a pause: 0.35-0.88 after whole sentences, 0-0.55 after broken-off
+ones."""
+FINISHED_FACTOR = 0.5
+UNFINISHED_FACTOR = 2.0
+
 
 @dataclass(frozen=True)
 class CommitPolicy:
@@ -124,13 +139,20 @@ class CommitPolicy:
     max_chunk_s: float | None = None
     """Commit once this much audio was sent since the last commit, pause or not."""
 
-    def pause_for(self, sent_s: float) -> float | None:
-        """The pause that commits after `sent_s`; None: pauses don't commit yet."""
+    def pause_for(self, sent_s: float, turn_probability: float | None = None) -> float | None:
+        """The pause that commits after `sent_s`, shorter when the speaker sounds done and longer
+        when they don't; None: pauses don't commit yet."""
         pause = None
         for since_s, pause_s in self.pause_steps:
             if sent_s < since_s:
                 break
             pause = pause_s
+        if pause is None or turn_probability is None:
+            return pause
+        if turn_probability >= TURN_FINISHED:
+            return pause * FINISHED_FACTOR
+        if turn_probability < TURN_UNFINISHED:
+            return pause * UNFINISHED_FACTOR
         return pause
 
 

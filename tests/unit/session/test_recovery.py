@@ -35,6 +35,7 @@ class Rig:
         self.committed: list[tuple[str, bool]] = []
         self.errors: list[str] = []
         self.fatal: list[str] = []
+        self.turns: list[float] = []
         self.queued = 0
         self.link = Link(
             backend=backend,
@@ -45,6 +46,7 @@ class Rig:
             on_partial=lambda _: None,
             on_error=lambda code, _: self.errors.append(code),
             on_fatal=lambda code, _: self.fatal.append(code),
+            on_turn=self.turns.append,
         )
 
     def _committed(self, event: Committed, final: bool) -> None:
@@ -330,6 +332,23 @@ async def test_soft_rollover_waits_for_a_pause_and_the_answer() -> None:
     assert rig.conn(1).options.previous_text == "before alpha"
     assert rig.committed == [("alpha", False), ("bravo", True)]
     assert rig.errors == []
+
+
+@pytest.mark.usefixtures("rollover_soon")
+async def test_a_rollover_due_at_the_end_does_not_commit_the_silence_after_the_last_commit() -> (
+    None
+):
+    rig = await started(limited([FakeReply("alpha", delay_s=0.1), "Yeah."]))
+    rig.speak(200)
+    await asyncio.sleep(0.4)
+    rig.link.commit()
+    rig.speak(100)
+    rig.link.tick(speaking=False)
+    rig.link.finish()
+    await asyncio.wait_for(rig.link.settle(), 2)
+    await rig.link.close()
+    assert rig.committed == [("alpha", True)]
+    assert rig.conn(0).commit_ids == [1]
 
 
 @pytest.mark.usefixtures("rollover_soon")

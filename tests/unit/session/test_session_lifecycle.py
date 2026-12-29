@@ -1,4 +1,4 @@
-"""Session start, markers, failures and endings, on a silent capture."""
+"""Session start, markers, failures and endings, mostly on a silent capture."""
 
 import asyncio
 import time
@@ -13,6 +13,7 @@ from stt_daemon.session.events import SessionEnded, SessionError, SessionEvent
 from stt_daemon.session.options import MarkerRefused, SessionOptions, start_point
 from stt_daemon.session.session import Session
 from stt_daemon.session.transcript import Segment
+from unit.paths import TWO_PHRASES
 
 
 def new_session(
@@ -146,14 +147,14 @@ async def test_a_cancelled_stop_caller_still_ends_the_session() -> None:
 
 
 async def test_backend_failure_during_stop_ends_with_an_error() -> None:
-    capture = WavCapture()
+    capture = WavCapture(TWO_PHRASES)
     await capture.start()
     events: list[SessionEvent] = []
     backend = FakeBackend([FakeReply("lost", delay_s=1.0)])
     session = new_session(capture, backend, events)
     try:
         await session.start()
-        await asyncio.sleep(0.1)
+        await asyncio.sleep(1.8)  # into the first phrase
         session.add_marker("⟦A⟧")
         stopping = asyncio.create_task(session.stop())
         await asyncio.sleep(0.1)

@@ -6,7 +6,7 @@ import asyncio
 import logging
 import time
 from collections.abc import Callable, Coroutine
-from typing import Any, Protocol
+from typing import Any, Literal, Protocol
 
 import numpy as np
 
@@ -16,6 +16,8 @@ from ..audio.speakers import SpeakerMonitor
 from ..audio.vad import WINDOW, StreamingVAD
 from ..backends.base import PLAYBACK_LEAD_S, Backend, Committed, OpenFailed, OpenOptions
 from ..config import Config
+from ..logs import Attribute, event
+from .link_log import Cause, Point
 from .pause_gate import Outgoing, PauseGate
 from .recovery import Link
 from .reference import PlaybackHistory
@@ -23,6 +25,9 @@ from .segments import Segments
 from .timeline import Timeline
 
 log = logging.getLogger(__name__)
+
+TURN_LAG_S = 0.3
+"""A turn probability that comes sooner into a pause was judged on the speech before it."""
 
 END_OF_AUDIO = Frame(np.zeros(0, dtype=np.float32), 0.0, 16000)
 
@@ -57,6 +62,7 @@ class Track:
         capture: CaptureSource,
         backend: Backend,
         segments: Segments,
+        session_id: str,
         playback: SpeakerMonitor | None = None,
     ) -> None:
         """`playback`: the speakers' capture, sent to the backend with each commit."""
@@ -71,6 +77,7 @@ class Track:
         """Monotonic end of the last captured audio the track took in."""
         self.link: Link | None = None
         self._owner = owner
+        self._session_id = session_id
         self._config = config
         self._backend = backend
         rate = capture.sample_rate
@@ -89,6 +96,8 @@ class Track:
         self._attachment: Attachment | None = None
         self._speech_since_commit = False
         self._samples_since_commit = 0
+        self._turn_probability: float | None = None
+        """The backend's newest for the pause in progress."""
         self._audio_task: asyncio.Task[None] | None = None
         self._end_put: asyncio.Future[None] | None = None
 
@@ -109,6 +118,8 @@ class Track:
             on_fatal=lambda code, message: self._owner.track_fatal(self, code, message),
             speech=self._gate.speech,
             playback=self._playback,
+            on_answered=self._log_answer,
+            on_turn=self._turn,
         )
 
     async def take_playback(self, origin: float) -> None:
@@ -181,11 +192,20 @@ class Track:
 
     async def flush(self, tail_s: float | None = None) -> None:
         """After `stop_intake`: send the held audio (its last `tail_s`, or all), commit, wait for
-        every answer."""
-        for out in self._gate.flush(tail_s):
-            self._queue(out)
-        self._commit(final=True)
+        every answer. With `tail_s`, audio without speech in it gets no commit: a
+        backend may answer it with a word nobody said."""
         assert self.link is not None
+        if (
+            tail_s is not None
+            and not self._speech_since_commit
+            and self._vad.since_speech_s >= tail_s
+        ):
+            self._log_skipped()
+            self.link.finish()
+        else:
+            for out in self._gate.flush(tail_s):
+                self._queue(out)
+            self._commit("stop", final=True)
         await self.link.settle()
 
     async def _audio_loop(self) -> None:
@@ -214,15 +234,17 @@ class Track:
             self._queue(part)
         # The gate stays open through a pause until the VAD confirms it; that tail isn't speech.
         heard = self._vad.speech_id is not None and self._vad.pause_s < frame.duration
-        if parts and heard:
-            self._speech_since_commit = True
+        if heard:
+            self._turn_probability = None
+            if parts:
+                self._speech_since_commit = True
         sent_s = self._samples_since_commit / self.capture.sample_rate
-        pause_s = self._policy.pause_for(sent_s)
+        pause_s = self._policy.pause_for(sent_s, self._turn_probability)
         if pause_s is not None and self._speech_since_commit and self._vad.pause_s >= pause_s:
-            self._commit()
+            self._commit("pause")
         cap = self._policy.max_chunk_s
         if cap is not None and sent_s >= cap:
-            self._commit()
+            self._commit("cap")
         assert self.link is not None
         self.link.tick(speaking=self._vad.speech_id is not None)
         if self._playback is not None:
@@ -235,8 +257,61 @@ class Track:
         self.link.queue(out)
         self._samples_since_commit += out.frame.samples.size
 
-    def _commit(self, *, final: bool = False) -> None:
+    def _turn(self, probability: float) -> None:
+        if self._speech_since_commit and self._vad.pause_s >= TURN_LAG_S:
+            self._turn_probability = probability
+
+    def _commit(self, reason: Literal["pause", "cap", "stop"], *, final: bool = False) -> None:
         assert self.link is not None
-        self.link.commit(final=final)
+        cause = Cause(reason, self._speech_since_commit, self._vad.pause_s, self._turn_probability)
+        self.link.commit(final=final, cause=cause)
         self._samples_since_commit = 0
         self._speech_since_commit = False
+        self._turn_probability = None
+
+    def _log_answer(self, answer: Committed, point: Point, audio_s: float) -> None:
+        cause = point.cause
+        reason = "rollover" if cause is None else cause.reason
+        words = len(answer.text.split())
+        body = (
+            f"session {self._session_id}: commit ({reason}) answered: "
+            f"{audio_s:.1f} s of audio, {words} words"
+        )
+        attributes = self._commit_attributes(reason) | {
+            "commit.audio_ms": round(audio_s * 1000),
+            "commit.words": words,
+            "commit.final": point.final,
+            "duration_ms": round((time.monotonic() - point.queued_at) * 1000),
+        }
+        if cause is not None:
+            body += f", {cause.pause_s:.1f} s pause"
+            attributes |= {
+                "commit.speech": cause.speech,
+                "commit.pause_ms": round(cause.pause_s * 1000),
+            }
+            if cause.turn_probability is not None:
+                body += f", turn {cause.turn_probability:.2f}"
+                attributes["commit.turn_probability"] = round(cause.turn_probability, 3)
+        log.info(body, extra=event("commit.answered", attributes))
+
+    def _log_skipped(self) -> None:
+        pause_s = self._vad.pause_s
+        attributes = self._commit_attributes("stop") | {
+            "commit.audio_ms": round(self._samples_since_commit / self.capture.sample_rate * 1000),
+            "commit.pause_ms": round(pause_s * 1000),
+        }
+        body = (
+            f"session {self._session_id}: commit (stop) skipped: no speech since the last one, "
+            f"{pause_s:.1f} s pause"
+        )
+        log.info(body, extra=event("commit.skipped", attributes))
+
+    def _commit_attributes(self, reason: str) -> dict[str, Attribute]:
+        attributes: dict[str, Attribute] = {
+            "caller.id": self._session_id,
+            "commit.reason": reason,
+            "backend": self._backend.name,
+        }
+        if self.name is not None:
+            attributes["track"] = self.name
+        return attributes

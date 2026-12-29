@@ -16,6 +16,7 @@ from stt_daemon.backends.base import (
     OpenFailed,
     OpenOptions,
     Partial,
+    TurnProbability,
     Word,
 )
 from stt_daemon.backends.elevenlabs import ElevenLabsBackend, ElevenLabsConnection
@@ -230,6 +231,19 @@ async def test_partials_are_dropped_unless_asked(
     await conn.commit()
     await wait_until(lambda: bool(commits(events)))
     assert not any(isinstance(e, Partial) for e in events)
+
+
+async def test_turn_probabilities_come_without_partials_and_for_unchanged_text(
+    fake_el: FakeElevenLabs, el_backend: ElevenLabsBackend
+) -> None:
+    _, events = await _open(el_backend)
+    for turn in (0.1, 0.8, None):
+        await fake_el.push(
+            {"message_type": "partial_transcript", "text": "done.", "turn_probability": turn}
+        )
+    await fake_el.push(committed("done.")[-1])
+    await wait_until(lambda: bool(commits(events)))
+    assert [e.value for e in events if isinstance(e, TurnProbability)] == [0.1, 0.8]
 
 
 @pytest.mark.parametrize(

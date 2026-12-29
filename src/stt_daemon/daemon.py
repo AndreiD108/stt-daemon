@@ -7,6 +7,7 @@ import sys
 from collections.abc import Callable, Mapping
 from pathlib import Path
 
+from . import logs
 from .audio.capture import CaptureSource, MicCapture
 from .audio.speakers import SpeakerMonitor
 from .backends import parakeet
@@ -77,9 +78,7 @@ def run(stdin_keys: Mapping[str, str] | None = None, *, config_file: Path | None
     except (ConfigError, CredentialsError) as exc:
         print(f"stt-daemon: {exc}", file=sys.stderr)
         return 1
-    logging.basicConfig(
-        level=config.logging.level, stream=sys.stderr, format="%(levelname)s %(name)s: %(message)s"
-    )
+    logs.setup(config.logging.level)
     setup.log_failures()
 
     def reload_setup() -> Setup:

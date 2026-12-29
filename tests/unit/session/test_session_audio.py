@@ -2,6 +2,7 @@
 
 import asyncio
 import itertools
+import logging
 import time
 from dataclasses import replace
 
@@ -225,17 +226,82 @@ async def test_the_pause_tail_after_a_short_pause_commit_does_not_commit_on_its_
     finally:
         await capture.stop()
     spans = backend.connections[0].commit_spans
-    assert len(spans) == 3, spans  # each phrase, then the held audio at stop
+    assert len(spans) == 2, spans
 
 
-async def test_a_mic_session_stopped_in_a_pause_sends_only_a_short_tail() -> None:
-    # The pause after the first phrase commits at 0.8 s, past the gate's close at 0.6 s, so the
-    # last commit holds only what the stop sends.
+@pytest.mark.parametrize(
+    ("pause_s", "turn", "commits_at_pause"),
+    [(2.6, 0.9, True), (2.6, 0.5, False), (1.2, 0.5, True), (1.2, 0.1, False)],
+)
+async def test_the_turn_probability_moves_the_pause_that_commits(
+    pause_s: float, turn: float, commits_at_pause: bool
+) -> None:
+    policy = CommitPolicy(pause_steps=((0, pause_s),))
+    backend = FakeBackend(
+        ["a", "b"],
+        capabilities=replace(FAKE_CAPABILITIES, commit_policy=policy),
+        turn=lambda _: turn,
+    )
+    capture, session, _ = await run(backend)
+    try:
+        await play_until(session, 6.0)
+        assert bool(backend.connections[0].commit_spans) == commits_at_pause
+    finally:
+        await session.cancel()
+        await capture.stop()
+
+
+async def test_a_turn_probability_from_before_the_pause_does_not_count() -> None:
+    policy = CommitPolicy(pause_steps=((0, 2.6),))
+    backend = FakeBackend(
+        ["a"],
+        capabilities=replace(FAKE_CAPABILITIES, commit_policy=policy),
+        turn=lambda sent_s: 0.9 if sent_s < 2.7 else None,
+    )
+    capture, session, _ = await run(backend)
+    try:
+        await play_until(session, 6.0)
+        assert not backend.connections[0].commit_spans
+    finally:
+        await session.cancel()
+        await capture.stop()
+
+
+async def test_a_mic_session_stopped_in_a_pause_ends_on_the_commit_before_it(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # The commit at 0.3 s is still unanswered at the stop, with silence queued behind it.
+    caplog.set_level(logging.INFO, "stt_daemon.session.tracks")
+    policy = CommitPolicy(pause_steps=((0, 0.3),))
+    backend = FakeBackend(
+        [FakeReply("a", delay_s=0.6), "Yeah."],
+        capabilities=replace(FAKE_CAPABILITIES, commit_policy=policy),
+    )
+    capture, session, _ = await run(backend)
+    try:
+        await play_until(session, 4.4)
+        session.add_marker("⟦A⟧")
+        ended = await session.stop()
+    finally:
+        await capture.stop()
+    assert len(backend.connections[0].commit_spans) == 1
+    assert ended.final_text == "a ⟦A⟧"
+    records = {vars(r)["event_name"]: vars(r)["attributes"] for r in caplog.records}
+    assert set(records) == {"commit.skipped", "commit.answered"}
+    answered = records["commit.answered"]
+    assert answered["caller.id"] == session.session_id
+    assert (answered["commit.reason"], answered["commit.final"]) == ("pause", True)
+    assert (answered["commit.speech"], answered["commit.words"]) == (True, 1)
+    assert answered["commit.pause_ms"] == pytest.approx(300, abs=50)
+    assert answered["commit.audio_ms"] == pytest.approx(3000, abs=250)
+
+
+async def test_a_word_begun_at_the_stop_is_sent_before_the_vad_confirms_it() -> None:
     policy = CommitPolicy(pause_steps=((0, 0.8),))
     backend = FakeBackend(["a", "b"], capabilities=replace(FAKE_CAPABILITIES, commit_policy=policy))
     capture, session, _ = await run(backend)
     try:
-        await play_until(session, 5.2)
+        await play_until(session, 5.92)
         await session.stop()
     finally:
         await capture.stop()

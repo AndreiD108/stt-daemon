@@ -44,10 +44,10 @@ src/                      package source
     backends/             transcription backends behind one interface; BACKENDS registry in __init__
       __init__.py         BACKENDS: name → built-in backend class
       base.py             the contract: Backend, Connection, FileBackend (whole files), events, Capabilities; keyterm merge, previous_text trim
-      elevenlabs.py       Scribe v3 Live: retrying open, padded short commits, in-order acks, pad-free word times
+      elevenlabs.py       Scribe v3 Live: retrying open, padded short commits, in-order acks, pad-free word times, turn probability
       elevenlabs_wire.py  EL language codes (639-3 → 639-1), error message → code, HTTP status → code with EL text
       elevenlabs_batch.py  file upload API: transcribe only, bytes as sent, one retry, 20–30 s speaker runs → commits
-      fake.py             FakeBackend for tests: scripted replies, partials, delays, failures, warnings, time limit, text only
+      fake.py             FakeBackend for tests: scripted replies, partials, delays, failures, warnings, time limit, text only, turns
       chunked.py          ChunkedConnection: audio buffered, each commit's chunk transcribed in order; Turns (one at a time, dictation first)
       parakeet.py         local Parakeet TDT on `tdt`: shared recognizer (load at open, decodes in turn, idle unload), token → word times
       plugins.py          plugin files: import by path, checks, setup per load, limits; PluginBackend on the chunked connection, 120 s timeout
@@ -73,12 +73,12 @@ src/                      package source
       __init__.py         empty package marker
       session.py          Session: one or two tracks; start, stop (bounded) / cancel / error end, suspend / resume, capture loss
       track_start.py      TrackStart: holds captures, attaches on one origin, takes playback, opens links; undo on failure
-      tracks.py           Track: one source's VAD → pause gate → link, commits by pause length and audio sent, audio loop
+      tracks.py           Track: one source's VAD → pause gate → link, commits by pause, turn probability and audio sent, commit logging
       upload.py           UploadSession: transcribe on a file backend; bytes kept, one upload at stop, no progress
       options.py          SessionOptions, MarkerRefused, start_point (where a started session takes its audio from)
       recovery.py         Link: unanswered-audio log, in-order sends, rollover, reconnect, paced replay, suspend / resume, text-only word times
       reference.py        PlaybackHistory on one clock, waits for lookahead; a commit's Reference: playback per stretch captured without a break
-      link_log.py         LinkLog: unanswered audio (int16 while suspended) and commit points; sends, answers, drops
+      link_log.py         LinkLog: unanswered audio (int16 while suspended), commit points and why; sends, answers, drops
       segments.py         backend answers → segments: session times via timeline, markers placed, leftover markers
       moving.py           while_moving: wait bounded by no progress, paused time not counted
       events.py           what a session emits: started, partial, error, ended (+ evicted_by); segments from transcript
@@ -99,6 +99,7 @@ src/                      package source
     control.py            one blocking request to the running daemon (hello, command, reply); `reload` after key set
     listen.py             `listen`: session client printing events; terminal keys (Enter, marker key, Ctrl-C)
     transcribe_client.py  `transcribe`: streams files as audio chunks, one session each; text or JSON out
+    logs.py               log output: JSON lines with events to the journal, text on stderr otherwise
     daemon.py             `run`: config, credentials, mic, server; SIGTERM/SIGINT shutdown
     config.py             config.toml loading, defaults, validation; config/socket paths per OS; in-place key writer
     credentials.py        API keys: mode-600 credentials.toml, <BACKEND>_API_KEY env, stdin keys; key writer

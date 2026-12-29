@@ -143,6 +143,7 @@ async def test_a_track_that_never_took_a_hold_releases_none() -> None:
     monitor = SpeakerMonitor(FakeSpeakers, keep_open=False)
     await monitor.hold()  # another session's
     track = Track(
+        session_id="s",
         name=None,
         owner=cast(TrackOwner, None),
         config=Config(),

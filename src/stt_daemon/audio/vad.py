@@ -104,6 +104,7 @@ class StreamingVAD:
         self._low_run_start: int | None = None
         self._silence_start: int | None = None
         self._quiet_since: int | None = None
+        self._speech_end: int | None = None
 
     @property
     def pause_s(self) -> float:
@@ -112,6 +113,14 @@ class StreamingVAD:
         if self._quiet_since is None:
             return 0.0
         return (self._next_sample - self._quiet_since) / self.sample_rate
+
+    @property
+    def since_speech_s(self) -> float:
+        """Audio since the last speech window, one of a run too short to start speech too;
+        infinite before any."""
+        if self._speech_end is None:
+            return math.inf
+        return (self._next_sample - self._speech_end) / self.sample_rate
 
     @property
     def start_delay_s(self) -> float:
@@ -166,12 +175,14 @@ class StreamingVAD:
         self._anchors.clear()
         self._last_end = None
         self._speech_id = self._run_start = self._low_run_start = self._silence_start = None
-        self._quiet_since = None
+        self._quiet_since = self._speech_end = None
         return events
 
     def _step(self, speech: bool, low: bool) -> VadEvent | None:
         window_start = self._next_sample
         self._next_sample += WINDOW
+        if speech:
+            self._speech_end = self._next_sample
         flag_edge = max(window_start - FLAG_LAG_WINDOWS * WINDOW, self._segment_start)
         if not low or self._speech_id is not None:
             self._low_run_start = None

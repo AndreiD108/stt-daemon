@@ -28,9 +28,10 @@ from ..backends.base import (
     OpenFailed,
     OpenOptions,
     Partial,
+    TurnProbability,
     trim_previous_text,
 )
-from .link_log import Audio, LinkLog, Point, unpacked
+from .link_log import Audio, Cause, LinkLog, Point, size, unpacked
 from .pause_gate import Outgoing, SpeechLog
 from .reference import PlaybackHistory, reference
 from .timeline import Timeline
@@ -76,11 +77,15 @@ class Link:
         on_fatal: Callable[[str, str], None],
         speech: SpeechLog | None = None,
         playback: PlaybackHistory | None = None,
+        on_answered: Callable[[Committed, Point, float], None] | None = None,
+        on_turn: Callable[[float], None] | None = None,
     ) -> None:
         """`on_committed(event, final)`: `final` when it answers the commit queued with `final`.
         `on_error` gets non-fatal problems; `on_fatal` is called once, when the link gives up.
         `speech`: where the queued audio's speech is, for answers without word times.
-        `playback`: what the speakers played, sent with each commit as its `Reference`."""
+        `playback`: what the speakers played, sent with each commit as its `Reference`.
+        `on_answered` gets each answered commit and its seconds of audio. `on_turn` gets the
+        backend's turn probability for the newest audio, so none during a replay."""
         self._backend = backend
         self._options = options
         self._timeline = timeline
@@ -91,6 +96,8 @@ class Link:
         self._on_fatal = on_fatal
         self._speech = speech
         self._playback = playback
+        self._on_answered = on_answered
+        self._on_turn = on_turn
         limit = backend.capabilities.max_connection_s
         self._rollover_s = None
         if limit is not None:
@@ -202,11 +209,17 @@ class Link:
             async with asyncio.timeout(stall_s):
                 await self._progress.wait()
 
-    def commit(self, *, final: bool = False) -> None:
+    def commit(self, *, final: bool = False, cause: Cause | None = None) -> None:
         """Ask for the text of the audio queued since the last commit. With none queued, `final`
         marks the last unanswered commit instead, and nothing is sent."""
-        if self._log.commit(final):
+        if self._log.commit(final, cause):
             self._wake.set()
+
+    def finish(self) -> None:
+        """End on the last commit: the audio queued after it gets no answer."""
+        if (point := self._log.last_point()) is not None:
+            point.final = True
+        self._roll_due = False  # a rollover starts with a commit
 
     def tick(self, *, speaking: bool) -> None:
         """Called as audio comes in; rolls the connection over when it is due."""
@@ -402,6 +415,9 @@ class Link:
         match event:
             case Partial():
                 self._on_partial(event.text)
+            case TurnProbability():
+                if self._on_turn is not None and self._catch_up is None:
+                    self._on_turn(event.value)
             case Committed():
                 self._acknowledge(event)
             case Failed() if not event.fatal:
@@ -434,8 +450,12 @@ class Link:
         answered: list[Audio] = []
         if event.commit_id is not None:
             self._failures = 0
-            if (point := self._log.answer_point()) is not None:
-                final, answered = point
+            if (answer := self._log.answer_point()) is not None:
+                point, answered = answer
+                final = point.final
+                if self._on_answered is not None:
+                    audio_s = sum(size(item) for item in answered) / self._timeline.sample_rate
+                    self._on_answered(event, point, audio_s)
         else:
             answered = self._log.answer_through(
                 round(event.audio_end_s * self._timeline.sample_rate)

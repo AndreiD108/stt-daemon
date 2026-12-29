@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import collections
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, replace
 from typing import Self
 
@@ -27,6 +27,7 @@ from .base import (
     OpenOptions,
     Partial,
     Reference,
+    TurnProbability,
     Word,
 )
 
@@ -73,8 +74,11 @@ class FakeBackend(Backend):
         answer_on_close: bool = False,
         max_sessions: int = DEFAULT_MAX_SESSIONS,
         text_only: bool = False,
+        turn: Callable[[float], float | None] = lambda _: None,
     ) -> None:
-        """`text_only`: answers carry no word times, as from a backend without them."""
+        """`text_only`: answers carry no word times, as from a backend without them. `turn`: the
+        turn probability sent after each `send_audio`, by the seconds of audio sent so far."""
+        self.turn = turn
         self.text_only = text_only
         self.capabilities = (
             replace(capabilities, word_timestamps=False) if text_only else capabilities
@@ -193,6 +197,8 @@ class FakeConnection(Connection):
         self._sent_samples += len(samples)
         if self.options.partials and (text := self._backend.take_partial()) is not None:
             self._sink(Partial(self.connection_id, text))
+        if (turn := self._backend.turn(self.sent_s)) is not None:
+            self._sink(TurnProbability(self.connection_id, turn))
 
     async def commit(self, reference: Reference | None = None) -> int:
         commit_id = len(self.commit_ids) + 1

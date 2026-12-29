@@ -1,11 +1,24 @@
 """What a link's log holds: queued audio (packed to int16 while suspended) and commit points."""
 
 import itertools
-from dataclasses import dataclass
+import time
+from dataclasses import dataclass, field
+from typing import Literal
 
 from ..audio.frames import PackedFrame
 from ..backends.base import Reference
 from .pause_gate import Outgoing
+
+
+@dataclass(frozen=True)
+class Cause:
+    """Why a track committed, and what it knew then."""
+
+    reason: Literal["pause", "cap", "stop"]
+    speech: bool
+    """Speech was sent since the commit before."""
+    pause_s: float
+    turn_probability: float | None
 
 
 @dataclass(eq=False)
@@ -13,6 +26,9 @@ class Point:
     """A commit."""
 
     final: bool
+    cause: Cause | None = None
+    """None: the link committed by itself, to roll the connection over."""
+    queued_at: float = field(default_factory=time.monotonic)
     reference: Reference | None = None
     """Built when first sent, so a replay sends the same."""
 
@@ -60,7 +76,7 @@ class LinkLog:
         self.samples += n
         return True
 
-    def commit(self, final: bool) -> bool:
+    def commit(self, final: bool, cause: Cause | None = None) -> bool:
         """True when a new point was added; after a point, `final` marks that one instead."""
         if not self.items:
             return False
@@ -68,7 +84,7 @@ class LinkLog:
         if isinstance(last, Point):
             last.final = last.final or final
             return False
-        self.items.append(Point(final))
+        self.items.append(Point(final, cause))
         return True
 
     @property
@@ -116,14 +132,14 @@ class LinkLog:
             return None
         return first.frame.end - size(first) / self._rate
 
-    def answer_point(self) -> tuple[bool, list[Audio]] | None:
-        """The first point was answered, if sent: drop through it; its `final` and audio."""
+    def answer_point(self) -> tuple[Point, list[Audio]] | None:
+        """The first point was answered, if sent: drop through it; the point and its audio."""
         index = next((i for i, item in enumerate(self.items) if isinstance(item, Point)), None)
         if index is None or index >= self.sent:
             return None
         point = self.items[index]
         assert isinstance(point, Point)
-        return point.final, self._drop(index + 1)
+        return point, self._drop(index + 1)
 
     def answer_through(self, offset: int) -> list[Audio]:
         """Drop sent audio a provider commit covered (`offset` samples into the connection), up

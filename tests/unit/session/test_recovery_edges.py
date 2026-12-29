@@ -135,3 +135,20 @@ async def test_a_replay_sends_the_reference_built_at_the_first_send() -> None:
     assert sent.spans[0].playback[0] == 0.5
     await link.close()
     await playback.close()
+
+
+async def test_turn_probabilities_for_replayed_audio_are_dropped() -> None:
+    backend = FakeBackend(turn=lambda sent_s: sent_s)
+    rig = Rig(backend)
+    await rig.link.open()
+    rig.speak(1000)
+    await rig.until(lambda: rig.conn(0).sent_s == 1.0)
+    rig.turns.clear()
+    backend.fail()
+    await rig.until(lambda: len(backend.connections) == 2 and rig.conn(1).sent_s == 1.0)
+    await rig.until(lambda: rig.link._catch_up is None)  # pyright: ignore[reportPrivateUsage]
+    assert rig.turns == []
+    rig.speak(100)
+    await rig.until(lambda: bool(rig.turns))
+    assert rig.turns == [pytest.approx(1.1)]
+    await rig.link.close()

@@ -16,9 +16,9 @@ __init__.py                 package marker
 test_markers.py             word-gap placement, char fallback, empty text, queue
 test_pause_gate.py          held silence, pre-speech pad, short vs long pauses, flush
 test_recovery.py            link alone: replay tail and pacing, retries, give-up, idle drop, hung send, rollover
-test_recovery_edges.py      close-time ack, unknown provider cuts, final-ack failure, in-flight commit/stop, replay keeps the reference
+test_recovery_edges.py      close-time ack, unknown provider cuts, final-ack failure, in-flight commit/stop, replay keeps the reference, drops turns
 test_reference.py           PlaybackHistory: jitter vs jumps, forget, old playback dropped, cover waits and gives up; reference spans
-test_session_audio.py       fixture sessions: word times through a cut, several commits, chunk cap, stop/cancel, short tail at stop
+test_session_audio.py       fixture sessions: word times through a cut, several commits, chunk cap, turn probability, stop/cancel, no commit without speech
 test_session_lifecycle.py   silent sessions: leftover markers, marker refusals, failure, failed open
 test_session_playback.py    mic sessions with playback: reference per commit, none for other backends, quiet stretch, speakers released
 test_session_recovery.py    fixture sessions: word times, markers, give-up, bounded stop during recovery

@@ -10,6 +10,8 @@ Wire rules this code depends on (checked against the live API):
 - Word times count from the connection's first audio, padding included.
 - `previous_text` goes only on the first audio chunk.
 - Every error message is followed by the server closing the connection.
+- v3 Live sends `turn_probability` with each partial, about every 0.3 s while it gets audio,
+  silence included.
 - The server commits by itself after ~36 s of uncommitted audio.
 """
 
@@ -46,6 +48,7 @@ from .base import (
     OpenOptions,
     Partial,
     Reference,
+    TurnProbability,
     Word,
     merge_keyterms,
     trim_previous_text,
@@ -355,6 +358,9 @@ class ElevenLabsConnection(Connection):
             if self._partials and text and text != self._last_partial:
                 self._last_partial = text
                 self._sink(Partial(self.connection_id, text))
+            turn = data.get("turn_probability")
+            if isinstance(turn, int | float):
+                self._sink(TurnProbability(self.connection_id, float(turn)))
         elif kind == "committed_transcript_with_timestamps":
             self._acknowledge(data)
         elif kind == "warning":

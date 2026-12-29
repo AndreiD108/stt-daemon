@@ -64,7 +64,7 @@ STALL_S = 60.0
 FIRST_FRAME_WAIT_S = 2.0
 """A `system` session starts once its system track has a frame, or after this long without."""
 MIC_STOP_TAIL_S = 0.2
-"""Held-back audio a stopped mic session still sends; a backend may turn silence into a word."""
+"""A stopped mic session sends at most this much held-back audio, and none without speech in it."""
 
 
 class Session:
@@ -140,6 +140,7 @@ class Session:
                     capture=source,
                     backend=backend,
                     segments=segments,
+                    session_id=self.session_id,
                     playback=playback if kind == "mic" or name == "mic" else None,
                 )
             )
