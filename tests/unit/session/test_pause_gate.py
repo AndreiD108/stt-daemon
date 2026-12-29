@@ -78,3 +78,12 @@ def test_flush_sends_everything_held() -> None:
     out = gate.flush()
     assert span(out) == pytest.approx((0.0, 0.2))
     assert gate.flush() == []
+
+
+def test_flush_with_a_tail_sends_only_the_end_of_what_is_held() -> None:
+    gate = PauseGate(hold_s=0.4, pad_s=0.1)
+    feed(gate, 0.0, 5.0)
+    out = gate.flush(0.2)
+    assert span(out) == pytest.approx((4.8, 5.0))
+    assert out[0].cut
+    assert gate.flush() == []

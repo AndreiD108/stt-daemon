@@ -88,9 +88,12 @@ class PauseGate:
         """Start of the oldest audio held back, which may still be sent."""
         return self._held[0].start if self._held else None
 
-    def flush(self) -> list[Outgoing]:
-        """Everything still held (a word may have begun that the VAD hasn't confirmed yet)."""
-        return self._release(None)
+    def flush(self, tail_s: float | None = None) -> list[Outgoing]:
+        """What is still held (a word may have begun that the VAD hasn't confirmed yet), or only
+        its last `tail_s`."""
+        if tail_s is None or not self._held:
+            return self._release(None)
+        return self._release(self._held[-1].end - tail_s)
 
     def _hold(self, frame: Frame) -> None:
         self._held.append(frame)

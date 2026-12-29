@@ -61,8 +61,10 @@ async def test_word_times_map_back_through_a_pause_cut(daemon: Harness) -> None:
 
 async def test_several_commits_on_one_connection(daemon: Harness) -> None:
     replies: list[FakeReply | str] = [f"w{i}a w{i}b" for i in range(8)]
-    backend, capture, client = await run_fixture(daemon, replies, chunk_s=1.5)
-    await asyncio.to_thread(capture.wait_idle, 15)
+    backend, _, client = await run_fixture(daemon, replies, chunk_s=1.5)
+    # Before the last pause is held back: a word of the last reply would cross that cut.
+    started = client.of_type("session_started")[0]["data"]["started_at"] / 1000
+    await asyncio.sleep(max(0.0, started + 8.1 - time.time()))
     ended = await client.request("stop_session")
     [conn] = backend.connections
     segs = segments(client.received)

@@ -226,3 +226,19 @@ async def test_the_pause_tail_after_a_short_pause_commit_does_not_commit_on_its_
         await capture.stop()
     spans = backend.connections[0].commit_spans
     assert len(spans) == 3, spans  # each phrase, then the held audio at stop
+
+
+async def test_a_mic_session_stopped_in_a_pause_sends_only_a_short_tail() -> None:
+    # The pause after the first phrase commits at 0.8 s, past the gate's close at 0.6 s, so the
+    # last commit holds only what the stop sends.
+    policy = CommitPolicy(pause_steps=((0, 0.8),))
+    backend = FakeBackend(["a", "b"], capabilities=replace(FAKE_CAPABILITIES, commit_policy=policy))
+    capture, session, _ = await run(backend)
+    try:
+        await play_until(session, 5.2)
+        await session.stop()
+    finally:
+        await capture.stop()
+    spans = backend.connections[0].commit_spans
+    assert len(spans) == 2, spans
+    assert spans[1][1] - spans[1][0] == pytest.approx(0.2, abs=0.01)

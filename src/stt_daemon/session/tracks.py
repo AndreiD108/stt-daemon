@@ -179,9 +179,10 @@ class Track:
                 self._end_put.cancel()
         await asyncio.wait([self._audio_task])
 
-    async def flush(self) -> None:
-        """After `stop_intake`: send the held audio, commit, wait for every answer."""
-        for out in self._gate.flush():
+    async def flush(self, tail_s: float | None = None) -> None:
+        """After `stop_intake`: send the held audio (its last `tail_s`, or all), commit, wait for
+        every answer."""
+        for out in self._gate.flush(tail_s):
             self._queue(out)
         self._commit(final=True)
         assert self.link is not None

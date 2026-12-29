@@ -63,6 +63,8 @@ STALL_S = 60.0
 """A `transcribe` session at that limit fails when its backend answers nothing for this long."""
 FIRST_FRAME_WAIT_S = 2.0
 """A `system` session starts once its system track has a frame, or after this long without."""
+MIC_STOP_TAIL_S = 0.2
+"""Held-back audio a stopped mic session still sends; a backend may turn silence into a word."""
 
 
 class Session:
@@ -434,7 +436,8 @@ class Session:
         await self._stop_intake(drain=True)
         if self._stream is not None:
             self._report_progress(final=True)
-        await asyncio.gather(*(track.flush() for track in self._tracks))
+        tail_s = MIC_STOP_TAIL_S if self.kind == "mic" else None
+        await asyncio.gather(*(track.flush(tail_s) for track in self._tracks))
 
     async def _end(self, reason: EndReason, error: SessionError | None = None) -> None:
         await self._stop_intake(drain=False)
