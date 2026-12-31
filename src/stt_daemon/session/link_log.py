@@ -9,12 +9,14 @@ from ..audio.frames import PackedFrame
 from ..backends.base import Reference
 from .pause_gate import Outgoing
 
+type CommitReason = Literal["pause", "early_turn", "cap", "stop"]
+
 
 @dataclass(frozen=True)
 class Cause:
     """Why a track committed, and what it knew then."""
 
-    reason: Literal["pause", "cap", "stop"]
+    reason: CommitReason
     speech: bool
     """Speech was sent since the commit before."""
     pause_s: float

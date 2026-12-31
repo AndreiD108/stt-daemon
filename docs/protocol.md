@@ -636,10 +636,12 @@ session, `track` names the track, and a partial replaces only that track's previ
 - `speaker` (on the segment and on each word, as `"speaker_0"`, `"speaker_1"`, …): only in a
   session with `diarize: true`. Segments split where the speaker changes, so a segment has one;
   missing when the backend named none.
-- When segments commit depends on how much audio was sent since the last commit (silence the
-  session cut is not sent, so it doesn't count). Early in a segment only a long pause commits, so
-  a segment keeps its sentence when the speaker stops to think; as it grows, shorter pauses do.
-  Pauses come from the VAD and need speech sent since the last commit.
+- A pause needs speech sent since the last commit. The VAD measures the pause. Once it reaches
+  0.3 s, ElevenLabs Scribe v3 Live commits as soon as the turn probability reaches 0.6. The
+  daemon logs `commit.reason` as `early_turn` for these commits.
+- The usual pause timer still runs. It depends on how much audio was sent since the last commit
+  (silence the session cut is not sent, so it doesn't count). A turn probability below 0.3
+  doubles the wait; at 0.7 or above it halves the wait.
 
   | Audio sent | Pause that commits |
   |---|---|

@@ -6,7 +6,7 @@ import asyncio
 import logging
 import time
 from collections.abc import Callable, Coroutine
-from typing import Any, Literal, Protocol
+from typing import Any, Protocol
 
 import numpy as np
 
@@ -17,7 +17,7 @@ from ..audio.vad import WINDOW, StreamingVAD
 from ..backends.base import PLAYBACK_LEAD_S, Backend, Committed, OpenFailed, OpenOptions
 from ..config import Config
 from ..logs import Attribute, event
-from .link_log import Cause, Point
+from .link_log import Cause, CommitReason, Point
 from .pause_gate import Outgoing, PauseGate
 from .recovery import Link
 from .reference import PlaybackHistory
@@ -260,8 +260,11 @@ class Track:
     def _turn(self, probability: float) -> None:
         if self._speech_since_commit and self._vad.pause_s >= TURN_LAG_S:
             self._turn_probability = probability
+            threshold = self._policy.early_turn
+            if threshold is not None and probability >= threshold:
+                self._commit("early_turn")
 
-    def _commit(self, reason: Literal["pause", "cap", "stop"], *, final: bool = False) -> None:
+    def _commit(self, reason: CommitReason, *, final: bool = False) -> None:
         assert self.link is not None
         cause = Cause(reason, self._speech_since_commit, self._vad.pause_s, self._turn_probability)
         self.link.commit(final=final, cause=cause)

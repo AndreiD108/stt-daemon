@@ -138,6 +138,8 @@ class CommitPolicy:
     sent, so it doesn't count."""
     max_chunk_s: float | None = None
     """Commit once this much audio was sent since the last commit, pause or not."""
+    early_turn: float | None = None
+    """Commit during a pause as soon as the turn probability reaches this threshold."""
 
     def pause_for(self, sent_s: float, turn_probability: float | None = None) -> float | None:
         """The pause that commits after `sent_s`, shorter when the speaker sounds done and longer

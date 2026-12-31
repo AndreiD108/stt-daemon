@@ -11,6 +11,7 @@ import pytest
 
 from stt_daemon.audio.wav_capture import WavCapture, read_wav
 from stt_daemon.backends.base import CommitPolicy, OpenOptions
+from stt_daemon.backends.elevenlabs import CAPABILITIES as ELEVENLABS
 from stt_daemon.backends.fake import FAKE_CAPABILITIES, FakeBackend, FakeReply
 from stt_daemon.config import Config
 from stt_daemon.session.events import PartialText, SessionEnded, SessionEvent
@@ -251,12 +252,35 @@ async def test_the_turn_probability_moves_the_pause_that_commits(
         await capture.stop()
 
 
-async def test_a_turn_probability_from_before_the_pause_does_not_count() -> None:
-    policy = CommitPolicy(pause_steps=((0, 2.6),))
+async def test_a_turn_commits_once_as_soon_as_the_pause_counts(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.INFO, "stt_daemon.session.tracks")
+    backend = FakeBackend(["a"], capabilities=ELEVENLABS, turn=lambda _: 0.6)
+    capture, session, _ = await run(backend)
+    try:
+        await play_until(session, 5.0)
+        ended = await session.stop()
+    finally:
+        await capture.stop()
+    assert ended.final_text == "a"
+    assert len(backend.connections[0].commit_spans) == 1
+    (answer,) = [
+        vars(r)["attributes"]
+        for r in caplog.records
+        if vars(r).get("event_name") == "commit.answered"
+    ]
+    assert answer["commit.reason"] == "early_turn"
+    assert answer["commit.turn_probability"] == 0.6
+    assert 300 <= answer["commit.pause_ms"] < 500
+
+
+@pytest.mark.parametrize("later", [None, 0.599])
+async def test_a_turn_probability_from_before_the_pause_does_not_count(later: float | None) -> None:
     backend = FakeBackend(
         ["a"],
-        capabilities=replace(FAKE_CAPABILITIES, commit_policy=policy),
-        turn=lambda sent_s: 0.9 if sent_s < 2.7 else None,
+        capabilities=ELEVENLABS,
+        turn=lambda sent_s: 0.9 if sent_s < 2.7 else later,
     )
     capture, session, _ = await run(backend)
     try:
