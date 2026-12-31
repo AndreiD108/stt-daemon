@@ -1,6 +1,6 @@
 [project]
 name = "stt-daemon"
-version = "0.1.0"
+version = "0.2.0"
 description = "A local speech-to-text daemon: one mic, many clients, over a Unix socket"
 authors = [
     { name = "AndreiD", email = "25061380+AndreiD108@users.noreply.github.com" }
